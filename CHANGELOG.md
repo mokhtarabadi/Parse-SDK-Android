@@ -12,6 +12,11 @@
 - Core: cancellable `ParseQuery` HTTP, background `saveEventually`, cached session token, sticky `ParseExperiments` bucketing.
 - JitPack: `com.github.mokhtarabadi.Parse-SDK-Android:<module>:4.4.5`.
 
+### Changed
+
+- `release-central.yml`: bounded the job to 45 minutes and the bundle build to 30 minutes, added stacktrace/plain console/warning-mode diagnostics, build timing, upload HTTP-code validation, `--fail-with-body` status polling, and failure/cancel diagnostics artifact upload; switched setup-java distribution to `temurin`.
+- Added `docs/releasing-central.md` with CI behavior, local USER_MANAGED Central Portal publish fallback, and stuck-run troubleshooting.
+
 # [4.4.0](https://github.com/parse-community/Parse-SDK-Android/compare/4.3.0...4.4.0) (2026-03-11)
 
 

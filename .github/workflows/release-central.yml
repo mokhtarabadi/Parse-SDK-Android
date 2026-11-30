@@ -19,7 +19,7 @@ on:
 jobs:
   publish-central:
     name: Publish to Central Portal
-    timeout-minutes: 60
+    timeout-minutes: 45
     runs-on: ubuntu-latest
     steps:
       - name: Fetch Sources
@@ -30,7 +30,7 @@ jobs:
         uses: actions/setup-java@v4
         with:
           java-version: '17'
-          distribution: 'adopt'
+          distribution: 'temurin'
       - name: Setup Gradle Dependencies Cache
         uses: actions/cache@v4
         with:
@@ -48,10 +48,12 @@ jobs:
           echo "tag=$TAG version=$VERSION"
           test "$TAG" = "$VERSION" || { echo "Tag $TAG does not match gradle.properties version $VERSION"; exit 1; }
       - name: Build signed Central bundle
+        timeout-minutes: 30
         env:
           SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
           SIGNING_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
         run: |
+          set -euo pipefail
           cat > "$RUNNER_TEMP/central-init.gradle" <<'EOF'
           allprojects {
               plugins.withId('maven-publish') {
@@ -68,25 +70,47 @@ jobs:
           EOF
           export CENTRAL_BUNDLE_DIR="$RUNNER_TEMP/central-bundle"
           mkdir -p "$CENTRAL_BUNDLE_DIR"
+          echo "::group::Gradle publishAllPublicationsToCentralBundleRepository"
+          START_TS="$(date +%s)"
           ./gradlew publishAllPublicationsToCentralBundleRepository \
             -I "$RUNNER_TEMP/central-init.gradle" \
-            -PcentralGroup=io.github.mokhtarabadi --no-daemon
+            -PcentralGroup=io.github.mokhtarabadi \
+            --no-daemon \
+            --stacktrace \
+            --console=plain \
+            --warning-mode all
+          END_TS="$(date +%s)"
+          echo "::endgroup::"
+          echo "Central bundle build completed in $((END_TS - START_TS))s"
+          find "$CENTRAL_BUNDLE_DIR" -maxdepth 4 -type f | sort | tail -40
       - name: Zip bundle and upload to Portal
         env:
           CENTRAL_PORTAL_USERNAME: ${{ secrets.CENTRAL_PORTAL_USERNAME }}
           CENTRAL_PORTAL_PASSWORD: ${{ secrets.CENTRAL_PORTAL_PASSWORD }}
         run: |
+          set -euo pipefail
           cd "$RUNNER_TEMP/central-bundle"
           zip -qr "$RUNNER_TEMP/central-bundle.zip" io
+          echo "Bundle zip: $(ls -lh "$RUNNER_TEMP/central-bundle.zip" | awk '{print $5, $9}')"
           BEARER="$(printf '%s:%s' "$CENTRAL_PORTAL_USERNAME" "$CENTRAL_PORTAL_PASSWORD" | base64 -w0)"
-          DEPLOYMENT_ID="$(curl -sS -H "Authorization: Bearer $BEARER" \
+          UPLOAD_BODY="$RUNNER_TEMP/upload-response.txt"
+          HTTP_CODE="$(curl -sS -o "$UPLOAD_BODY" -w '%{http_code}' \
+            -H "Authorization: Bearer $BEARER" \
             -F "bundle=@$RUNNER_TEMP/central-bundle.zip" \
             "https://central.sonatype.com/api/v1/publisher/upload?publishingType=USER_MANAGED")"
-          echo "deploymentId=$DEPLOYMENT_ID"
+          DEPLOYMENT_ID="$(tr -d '\r\n' < "$UPLOAD_BODY")"
+          echo "Portal upload HTTP $HTTP_CODE, deploymentId=$DEPLOYMENT_ID"
+          if [ "$HTTP_CODE" -lt 200 ] || [ "$HTTP_CODE" -ge 300 ]; then
+            echo "Portal upload failed (HTTP $HTTP_CODE): $DEPLOYMENT_ID"
+            exit 1
+          fi
+          case "$DEPLOYMENT_ID" in
+            *error*|*"{"*|"") echo "Portal upload failed: $DEPLOYMENT_ID"; exit 1;;
+          esac
           echo "$DEPLOYMENT_ID" > "$RUNNER_TEMP/deployment-id.txt"
           for i in $(seq 1 20); do
             sleep 30
-            STATE="$(curl -sS -H "Authorization: Bearer $BEARER" \
+            STATE="$(curl -sS --fail-with-body -H "Authorization: Bearer $BEARER" \
               "https://central.sonatype.com/api/v1/publisher/status?id=$DEPLOYMENT_ID" \
               | python3 -c 'import json,sys; print(json.load(sys.stdin).get("deploymentState", "UNKNOWN"))')"
             echo "attempt $i: $STATE"
@@ -101,3 +125,17 @@ jobs:
           done
           echo "Timed out waiting for validation; check the deployment card in the portal."
           exit 1
+      - name: Upload release diagnostics
+        if: failure() || cancelled()
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-central-diagnostics
+          if-no-files-found: ignore
+          retention-days: 7
+          path: |
+            ${{ runner.temp }}/central-bundle
+            ${{ runner.temp }}/deployment-id.txt
+            ${{ runner.temp }}/central-init.gradle
+            **/build/reports/problems/**
+            **/build/reports/configuration-cache/**
+

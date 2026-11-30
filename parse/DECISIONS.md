@@ -41,3 +41,11 @@
 - Decision: strip the online `abEvaluate` verdict path entirely (`ParseConfig` fetch overloads + transient verdicts, `ParseRESTConfigCommand` factory, `ParseConfigController` async, coroutines `fetchAbEvaluateConfig`, `ParseConfigAbEvaluateTest`). Keep local-only evaluation (`ParseExperiments` bucketFor/getExperiment/isVariant/evaluateAll/isVariantForNewUser + ktx/coroutines offline wrappers + parity tests). Also guard the `getExperiment` List-branch `new JSONObject(map)` so malformed entries fail closed.
 - Reason: manager order — the Parse SDK has no server `abEvaluate` support, so any online verdict path is dead surface that misleads callers; offline evaluation is the whole contract.
 - Status: accepted.
+
+## 2026-11-29 — Exhaustive keyset iteration: ParseQuery.eachBatch
+
+- **Status:** Accepted
+- **Context:** Module behavior changed. `ParseQuery` gained `eachBatch` and `eachBatchInBackground` with `EachBatchOptions` and `EachBatchCallback`. The fork-level record lives in the root `DECISIONS.md`.
+- **Decision:** Keyset pagination on `objectId` ascending with a `$gt` cursor; a source query carrying a limit, skip, or explicit ordering is rejected; only an empty batch terminates; a callback returning false stops after that batch. `eachBatch` blocks the caller; `eachBatchInBackground` delivers callbacks on a background executor thread.
+- **Consequences:** Additive API only. `find()` and its siblings are unchanged apart from the debug-level unset-limit warning.
+- **Rollback:** Revert this entry and the root `DECISIONS.md` entry. No schema, wire, or storage change.

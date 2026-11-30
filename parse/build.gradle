@@ -1,7 +1,7 @@
 apply plugin: "com.android.library"
 apply plugin: "maven-publish"
 
-group = findProperty("centralGroup") ?: "com.github.mokhtarabadi.Parse-SDK-Android"
+group = findProperty("centralGroup") ?: "io.github.mokhtarabadi"
 
 android {
     compileSdk rootProject.ext.compileSdkVersion

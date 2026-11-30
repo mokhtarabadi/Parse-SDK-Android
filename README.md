@@ -46,62 +46,34 @@ The Parse Android SDK has the following Android API and [Gradle Plugin][gradle-p
 
 ## Add Dependency
 
-Add the line `maven { url 'https://www.jitpack.io' }` to your `settings.gradle` file, inside the `repositories` property, for example:
+Releases are published to Maven Central by `.github/workflows/release-central.yml` on tag push.
 
-```gradle
-dependencyResolutionManagement {
-    repositories {
-        maven { url 'https://www.jitpack.io' }
-    }
-}
-```
-
-Older versions of Android studio require different steps. See the following list of Android Studio versions for alternative instructions. You can find the version of your Android Studio installation by clicking on *Help > About* in the top menu.
-
-<details>
-  <summary>Arctic Fox | 2020.3.1 or older</summary>
-  <br>
-
-  >
-  > Add this in your root `build.gradle` file, **not** your module `build.gradle` file:
-  >
-  > ```gradle
-  > allprojects {
-  >    repositories {
-  >       ...
-  >         maven { url "https://jitpack.io" }
-  >     }
-  > }
-  > ```
-  >
-  > Then, add the library to your project `build.gradle` file.
-
-</details>
-
-Then, add the library to your (module:app) `build.gradle` file, replacing `latest.version.here` with the version of the Parse Android SDK you would like to use. We commend always updating your app to use the [latest release](https://github.com/mokhtarabadi/Parse-SDK-Android/releases) version.
+Add the Maven Central repository if needed, then add the dependency to your module `build.gradle`:
 
 ```gradle
 ext {
-   parseVersion = "4.4.5"
+   parseVersion = "4.4.6"
 }
 dependencies {
-    implementation "com.github.mokhtarabadi.Parse-SDK-Android:parse:$parseVersion"
+    implementation "io.github.mokhtarabadi:parse:$parseVersion"
     // for Google login/signup support (optional)
-    implementation "com.github.mokhtarabadi.Parse-SDK-Android:google:$parseVersion"
+    implementation "io.github.mokhtarabadi:google:$parseVersion"
     // for Facebook login/signup support (optional)
-    implementation "com.github.mokhtarabadi.Parse-SDK-Android:facebook:$parseVersion"
+    implementation "io.github.mokhtarabadi:facebook:$parseVersion"
     // for Twitter login/signup support (optional)
-    implementation "com.github.mokhtarabadi.Parse-SDK-Android:twitter:$parseVersion"
+    implementation "io.github.mokhtarabadi:twitter:$parseVersion"
     // for FCM Push support (optional)
-    implementation "com.github.mokhtarabadi.Parse-SDK-Android:fcm:$parseVersion"
+    implementation "io.github.mokhtarabadi:fcm:$parseVersion"
     // for Kotlin extensions support (optional)
-    implementation "com.github.mokhtarabadi.Parse-SDK-Android:ktx:$parseVersion"
+    implementation "io.github.mokhtarabadi:ktx:$parseVersion"
     // for Kotlin coroutines support (optional)
-    implementation "com.github.mokhtarabadi.Parse-SDK-Android:coroutines:$parseVersion"
+    implementation "io.github.mokhtarabadi:coroutines:$parseVersion"
     // for RxJava support (optional)
-    implementation "com.github.mokhtarabadi.Parse-SDK-Android:rxjava:$parseVersion"
+    implementation "io.github.mokhtarabadi:rxjava:$parseVersion"
 }
 ```
+
+All modules are published to Maven Central: `parse`, `fcm`, `google`, `facebook`, `twitter`, `ktx`, `coroutines`, `rxjava`.
 
 ## Setup
 
@@ -140,6 +112,36 @@ The custom `Application` class must be registered in `AndroidManifest.xml`:
 Note that if you are testing with a server using `http`, you will need to add `android:usesCleartextTraffic="true"` to your above `<application>` definition, but you should only do this while testing and should use `https` for your final product.
 
 See the [guide][guide] for the rest of the SDK usage.
+
+## Exhaustive iteration with eachBatch
+
+```java
+ParseQuery<ParseObject> query = ParseQuery.getQuery("GameScore");
+query.eachBatchInBackground(
+        new EachBatchOptions().setBatchSize(100),
+        new EachBatchCallback<ParseObject>() {
+            @Override
+            public boolean onBatch(List<ParseObject> objects, ParseException e) {
+                for (ParseObject object : objects) {
+                    // handle the batch
+                }
+                return true; // return false to stop after this batch
+            }
+
+            @Override
+            public void onError(ParseException e) {
+                // iteration failed; e is never null here
+            }
+        });
+```
+
+- `EachBatchCallback` declares two abstract methods, so it cannot be written as a lambda.
+- `eachBatchInBackground` runs its callbacks on a background executor thread, not the main thread; post to the main thread before touching UI.
+- The blocking `eachBatch` overload holds the calling thread until iteration finishes; never call it from the main thread.
+- `onBatch` always receives a `null` `ParseException`; every iteration failure arrives in `onError`.
+- The source query must not set a limit, a skip, an ordering, or an `objectId` constraint; `eachBatch` manages those for keyset pagination.
+- Only an empty batch ends the iteration; a batch callback returning `false` stops after that batch.
+- No master-key option exists because this fork exposes no network master-key query flag.
 
 # Contributing
 

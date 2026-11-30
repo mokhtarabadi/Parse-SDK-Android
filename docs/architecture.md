@@ -1,6 +1,6 @@
 # Architecture — Parse-SDK-Android
 
-> Version 4.4.5. 9 Gradle modules: `parse`, `bolts-tasks`, `coroutines`, `ktx`, `rxjava`, `fcm`, `google`, `facebook`, `twitter`. See `settings.gradle:1`.
+> Version 4.4.6. 9 Gradle modules: `parse`, `bolts-tasks`, `coroutines`, `ktx`, `rxjava`, `fcm`, `google`, `facebook`, `twitter`. See `settings.gradle:1`.
 
 ## Module Graph
 
@@ -42,7 +42,7 @@ ParseQuery.findInBackground → CachePolicy → NetworkQueryController | Offline
 
 Local `master` (`17da089`) is 3 commits ahead of `parse-community/master`. All fork-only work, dated:
 
-- `890ceaf` (2026-08-21) "fix many bugs" — toolchain modernization: AGP 7.1.3→9.2.1, Kotlin 1.7.10→1.9.22, compileSdk 31→35, minSdk 21→23, targetSdk 31→35, wrapper 7.4.2→9.4.1, Spotless 5.17.1→6.25.0 (+ freefair/versions bumps). Behavior: cancellable HTTP — `ParseHttpClient` tracks the in-flight OkHttp `Call` (`currentCall`, Task 718) and `ParseQuery.cancel()` now interrupts the request instead of only flagging the Task (plus Issue #969 cancel log); new `ParseObject.saveEventuallyInBackground()` runs `collectDirtyChildren` off the main thread on a bounded executor (Task 720, no more per-call raw threads), with an Issue #1007 main-thread warning in `saveEventually()`.
+- `890ceaf` (2026-08-21) "fix many bugs" — toolchain modernization: AGP 7.1.3→9.2.1, Kotlin 1.7.10→1.9.22, compileSdk 31→36, minSdk 21→23, targetSdk 31→35, wrapper 7.4.2→9.4.1, Spotless 5.17.1→6.25.0 (+ freefair/versions bumps). Behavior: cancellable HTTP — `ParseHttpClient` tracks the in-flight OkHttp `Call` (`currentCall`, Task 718) and `ParseQuery.cancel()` now interrupts the request instead of only flagging the Task (plus Issue #969 cancel log); new `ParseObject.saveEventuallyInBackground()` runs `collectDirtyChildren` off the main thread on a bounded executor (Task 720, no more per-call raw threads), with an Issue #1007 main-thread warning in `saveEventually()`.
 - `1b42f79` (2026-08-22) "hardening" — `ParseUser` in-memory session-token cache (5-min TTL, `invalidateCachedSessionToken()`, cleared on logout; Task 720, avoids disk I/O per query at high qps); `saveEventually` executor refinement; `release-proguard.pro` keeps retrace attributes but drops the source-file rename.
 - `17da089` (2026-10-10) "sticky experiment bucketing" — new pure-static `ParseExperiments` helper: deterministic `SHA-256(key + "\n" + userId)` mod-100 buckets over `ParseConfig` definitions, no assignment table, widen-only growth; parity-tested against cloud/JS and dumble vectors (`ParseExperimentsTest.extendedParityVectors`).
-- Uncommitted local (not in any commit): `compileSdkVersion` 35→36 in root `build.gradle`.
+- Root `build.gradle` has no uncommitted changes; its `compileSdk` matches the committed toolchain (verified 2026-11-29).

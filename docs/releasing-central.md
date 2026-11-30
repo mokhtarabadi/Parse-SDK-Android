@@ -114,11 +114,20 @@ BEARER="$(printf '%s:%s' "$CENTRAL_PORTAL_USERNAME" "$CENTRAL_PORTAL_PASSWORD" |
 DEPLOYMENT_ID="$(cat /tmp/central-deployment-id.txt)"
 test -n "$DEPLOYMENT_ID" || { echo "deployment id missing - rerun the upload block"; exit 1; }
 
+STATE="UNKNOWN"
 for i in $(seq 1 20); do
   sleep 30
-  STATE="$(curl -sS -H "Authorization: Bearer $BEARER" \
-    "https://central.sonatype.com/api/v1/publisher/status?id=$DEPLOYMENT_ID" \
-    | python3 -c 'import json,sys; print(json.load(sys.stdin).get("deploymentState","UNKNOWN"))')"
+  STATUS_BODY="$(mktemp /tmp/central-status-XXXXXX.json)"
+  HTTP_CODE="$(curl -sS -o "$STATUS_BODY" -w '%{http_code}' \
+    -H "Authorization: Bearer $BEARER" \
+    "https://central.sonatype.com/api/v1/publisher/status?id=$DEPLOYMENT_ID")"
+  if [ "$HTTP_CODE" -lt 200 ] || [ "$HTTP_CODE" -ge 300 ]; then
+    echo "attempt $i: status HTTP $HTTP_CODE (transient), retrying"
+    rm -f "$STATUS_BODY"
+    continue
+  fi
+  STATE="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("deploymentState","UNKNOWN"))' "$STATUS_BODY" 2>/dev/null || echo UNKNOWN)"
+  rm -f "$STATUS_BODY"
   echo "attempt $i: $STATE"
   if [ "$STATE" = "VALIDATED" ] || [ "$STATE" = "PUBLISHED" ]; then
     echo "Bundle accepted ($STATE). Press Publish on the Central deployment card."

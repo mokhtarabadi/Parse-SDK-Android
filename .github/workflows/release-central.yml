@@ -109,11 +109,18 @@ jobs:
             *error*|*"{"*|"") echo "Portal upload failed: $DEPLOYMENT_ID"; exit 1;;
           esac
           echo "$DEPLOYMENT_ID" > "$RUNNER_TEMP/deployment-id.txt"
+          STATE="UNKNOWN"
           for i in $(seq 1 20); do
             sleep 30
-            STATE="$(curl -sS --fail-with-body -H "Authorization: Bearer $BEARER" \
-              "https://central.sonatype.com/api/v1/publisher/status?id=$DEPLOYMENT_ID" \
-              | python3 -c 'import json,sys; print(json.load(sys.stdin).get("deploymentState", "UNKNOWN"))')"
+            STATUS_BODY="$RUNNER_TEMP/status-response.txt"
+            HTTP_CODE="$(curl -sS -o "$STATUS_BODY" -w '%{http_code}' \
+              -H "Authorization: Bearer $BEARER" \
+              "https://central.sonatype.com/api/v1/publisher/status?id=$DEPLOYMENT_ID")"
+            if [ "$HTTP_CODE" -lt 200 ] || [ "$HTTP_CODE" -ge 300 ]; then
+              echo "attempt $i: status HTTP $HTTP_CODE (transient), retrying"
+              continue
+            fi
+            STATE="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("deploymentState","UNKNOWN"))' "$STATUS_BODY" 2>/dev/null || echo UNKNOWN)"
             echo "attempt $i: $STATE"
             if [ "$STATE" = "VALIDATED" ] || [ "$STATE" = "PUBLISHED" ]; then
               echo "Portal accepted the bundle (state=$STATE). Press Publish on the deployment card."

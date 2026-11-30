@@ -95,6 +95,10 @@ import org.json.JSONObject;
 public class ParseQuery<T extends ParseObject> {
 
     public static final int MAX_LIMIT = 1000;
+    private static final int UNSET_LIMIT = -1;
+    private static final String KEY_OBJECT_ID = "objectId";
+    private static final Set<String> unsetLimitWarnedClasses =
+            Collections.synchronizedSet(new HashSet<String>());
 
     private final State.Builder<T> builder;
     // Just like ParseFile
@@ -272,6 +276,7 @@ public class ParseQuery<T extends ParseObject> {
      * @see ParseException#OBJECT_NOT_FOUND
      */
     public List<T> find() throws ParseException {
+        warnIfLimitUnset();
         return ParseTaskUtils.wait(findInBackground());
     }
 
@@ -430,6 +435,7 @@ public class ParseQuery<T extends ParseObject> {
      * @return A {@link Task} that will be resolved when the find has completed.
      */
     public Task<List<T>> findInBackground() {
+        warnIfLimitUnset();
         return findAsync(builder.build());
     }
 
@@ -443,6 +449,7 @@ public class ParseQuery<T extends ParseObject> {
      * @param callback callback.done(objectList, e) is called when the find completes.
      */
     public void findInBackground(final FindCallback<T> callback) {
+        warnIfLimitUnset();
         final State<T> state = builder.build();
 
         final Task<List<T>> task;
@@ -590,6 +597,298 @@ public class ParseQuery<T extends ParseObject> {
 
     private Task<Integer> countAsync(State<T> state, ParseUser user, Task<Void> cancellationToken) {
         return ParseQuery.getQueryController().countAsync(state, user, cancellationToken);
+    }
+
+    /**
+     * Exhaustively iterates every object that matches this query in batches, ordered by {@code
+     * objectId} ascending.
+     *
+     * <p>This method must not be used with a query that already has a limit, skip, or ordering.
+     * Iteration terminates only when an empty batch is returned. A batch callback returning {@code
+     * false} stops iteration after that batch.
+     *
+     * <p>This method blocks the calling thread until iteration finishes. Do not call it from the
+     * main thread; use {@link #eachBatchInBackground(int, EachBatchCallback)} instead.
+     *
+     * @param batchSize The maximum number of results per batch.
+     * @param callback Callback invoked once per batch.
+     */
+    public void eachBatch(int batchSize, final EachBatchCallback<T> callback) {
+        EachBatchOptions options = new EachBatchOptions().setBatchSize(batchSize);
+        eachBatch(options, callback);
+    }
+
+    /**
+     * Exhaustively iterates every object that matches this query in batches, ordered by {@code
+     * objectId} ascending.
+     *
+     * <p>This method must not be used with a query that already has a limit, skip, or ordering.
+     * Iteration terminates only when an empty batch is returned. A batch callback returning {@code
+     * false} stops iteration after that batch.
+     *
+     * <p>This method blocks the calling thread until iteration finishes. Do not call it from the
+     * main thread; use {@link #eachBatchInBackground(EachBatchOptions, EachBatchCallback)} instead.
+     *
+     * @param options Batch iteration options.
+     * @param callback Callback invoked once per batch.
+     */
+    public void eachBatch(EachBatchOptions options, final EachBatchCallback<T> callback) {
+        validateEachBatchArguments(options, callback);
+        final int batchSize = options.getBatchSize();
+        final State.Builder<T> copy = new State.Builder<>(builder);
+
+        String cursor = null;
+        boolean continueIterating = true;
+        while (continueIterating) {
+            try {
+                Task<ParseQuery.State<T>> builtStateTask =
+                        buildEachBatchState(copy, cursor, batchSize);
+                final ParseQuery.State<T> batchState = ParseTaskUtils.wait(builtStateTask);
+                final List<T> objects = ParseTaskUtils.wait(findAsync(batchState));
+
+                if (objects == null || objects.isEmpty()) {
+                    return;
+                }
+
+                String lastId = null;
+                for (ParseObject obj : objects) {
+                    if (obj != null) {
+                        lastId = obj.getObjectId();
+                    }
+                }
+                if (lastId == null) {
+                    throw new ParseException(
+                            ParseException.OTHER_CAUSE,
+                            "eachBatch cannot continue without an objectId cursor");
+                }
+                // Defensive: a controller that ignores the $gt cursor would otherwise spin this
+                // loop forever and hang the caller with no way out.
+                if (lastId.equals(cursor)) {
+                    throw new ParseException(
+                            ParseException.OTHER_CAUSE,
+                            "eachBatch cursor did not advance from \""
+                                    + cursor
+                                    + "\"; aborting to avoid an infinite loop");
+                }
+                cursor = lastId;
+
+                try {
+                    continueIterating = callback.onBatch(objects, null);
+                } catch (RuntimeException e) {
+                    callback.onError(new ParseException(e));
+                    return;
+                }
+            } catch (ParseException e) {
+                callback.onError(e);
+                return;
+            }
+        }
+    }
+
+    /**
+     * Validates the arguments and the source query for an {@code eachBatch} run.
+     *
+     * <p>Both the blocking and the background entry points call this synchronously, so a
+     * programming error surfaces as an {@link IllegalArgumentException} at the call site instead of
+     * as a callback error plus a faulted {@link Task}. Without this shared validator the background
+     * overload would only reject a null callback eagerly and defer every other precondition to the
+     * executor, which is the asymmetry this method removes.
+     *
+     * @param options Batch iteration options.
+     * @param callback Callback invoked once per batch.
+     * @throws IllegalArgumentException if any precondition is violated.
+     */
+    private void validateEachBatchArguments(
+            EachBatchOptions options, EachBatchCallback<T> callback) {
+        if (callback == null) {
+            throw new IllegalArgumentException("callback cannot be null");
+        }
+        if (options == null) {
+            throw new IllegalArgumentException("options cannot be null");
+        }
+        if (options.getBatchSize() <= 0) {
+            throw new IllegalArgumentException("batchSize must be greater than 0");
+        }
+        final ParseQuery.State<T> state = new State.Builder<>(builder).build();
+        if (state.limit() != UNSET_LIMIT) {
+            throw new IllegalArgumentException(
+                    "Cannot iterate on a query with a limit; remove setLimit()");
+        }
+        if (state.skip() != 0) {
+            throw new IllegalArgumentException(
+                    "Cannot iterate on a query with a skip; remove setSkip()");
+        }
+        if (state.order() != null && !state.order().isEmpty()) {
+            throw new IllegalArgumentException(
+                    "Cannot iterate on a query with ordering; remove orderBy/add*Order()");
+        }
+        // The keyset cursor is written into the objectId constraints, so a caller-supplied
+        // constraint on that key would be overwritten from the second batch onward. Reject it
+        // rather than silently dropping the caller's filter.
+        if (state.constraints().containsKey(KEY_OBJECT_ID)) {
+            throw new IllegalArgumentException(
+                    "Cannot iterate on a query with an objectId constraint; eachBatch manages the"
+                            + " keyset cursor itself");
+        }
+        if (state.isFromLocalDatastore()) {
+            throw new IllegalArgumentException(
+                    "eachBatch is not supported for queries from the local datastore");
+        }
+    }
+
+    /**
+     * Exhaustively iterates every object that matches this query in background batches, ordered by
+     * {@code objectId} ascending.
+     *
+     * <p>Callbacks run on a background executor thread, not the main thread; post to the main
+     * thread before touching UI state. When iteration fails, {@link
+     * EachBatchCallback#onError(ParseException)} runs and the returned Task faults with the same
+     * error.
+     *
+     * @param batchSize The maximum number of results per batch.
+     * @param callback Callback invoked once per batch.
+     * @return A Task that resolves when iteration completes.
+     */
+    public Task<Void> eachBatchInBackground(
+            final int batchSize, final EachBatchCallback<T> callback) {
+        validateEachBatchArguments(new EachBatchOptions().setBatchSize(batchSize), callback);
+        return Task.call(
+                new Callable<Void>() {
+                    @Override
+                    public Void call() throws Exception {
+                        final TaskCompletionSource<Void> tcs = new TaskCompletionSource<>();
+                        try {
+                            eachBatch(
+                                    batchSize,
+                                    new EachBatchCallback<T>() {
+                                        @Override
+                                        public boolean onBatch(List<T> objects, ParseException e) {
+                                            return callback.onBatch(objects, e);
+                                        }
+
+                                        @Override
+                                        public void onError(ParseException e) {
+                                            // Record the fault first. A caller whose onError throws
+                                            // must not clear the task fault or be re-entered
+                                            // through the outer catch.
+                                            tcs.trySetError(e);
+                                            try {
+                                                callback.onError(e);
+                                            } catch (RuntimeException ignored) {
+                                                // A throwing onError is a caller bug, but it must
+                                                // not be reported a second time.
+                                            }
+                                        }
+                                    });
+                            if (!tcs.getTask().isFaulted()) {
+                                tcs.trySetResult(null);
+                            }
+                        } catch (RuntimeException e) {
+                            ParseException pe = new ParseException(e);
+                            tcs.trySetError(pe);
+                            try {
+                                callback.onError(pe);
+                            } catch (RuntimeException ignored) {
+                                // See the wrapper onError above.
+                            }
+                        }
+                        ParseTaskUtils.wait(tcs.getTask());
+                        return null;
+                    }
+                },
+                Task.BACKGROUND_EXECUTOR);
+    }
+
+    /**
+     * Exhaustively iterates every object that matches this query in background batches, ordered by
+     * {@code objectId} ascending.
+     *
+     * <p>Callbacks run on a background executor thread, not the main thread; post to the main
+     * thread before touching UI state. When iteration fails, {@link
+     * EachBatchCallback#onError(ParseException)} runs and the returned Task faults with the same
+     * error.
+     *
+     * @param options Batch iteration options.
+     * @param callback Callback invoked once per batch.
+     * @return A Task that resolves when iteration completes.
+     */
+    public Task<Void> eachBatchInBackground(
+            final EachBatchOptions options, final EachBatchCallback<T> callback) {
+        validateEachBatchArguments(options, callback);
+        return Task.call(
+                new Callable<Void>() {
+                    @Override
+                    public Void call() throws Exception {
+                        final TaskCompletionSource<Void> tcs = new TaskCompletionSource<>();
+                        try {
+                            eachBatch(
+                                    options,
+                                    new EachBatchCallback<T>() {
+                                        @Override
+                                        public boolean onBatch(List<T> objects, ParseException e) {
+                                            return callback.onBatch(objects, e);
+                                        }
+
+                                        @Override
+                                        public void onError(ParseException e) {
+                                            // Record the fault first. A caller whose onError throws
+                                            // must not clear the task fault or be re-entered
+                                            // through the outer catch.
+                                            tcs.trySetError(e);
+                                            try {
+                                                callback.onError(e);
+                                            } catch (RuntimeException ignored) {
+                                                // A throwing onError is a caller bug, but it must
+                                                // not be reported a second time.
+                                            }
+                                        }
+                                    });
+                            if (!tcs.getTask().isFaulted()) {
+                                tcs.trySetResult(null);
+                            }
+                        } catch (RuntimeException e) {
+                            ParseException pe = new ParseException(e);
+                            tcs.trySetError(pe);
+                            try {
+                                callback.onError(pe);
+                            } catch (RuntimeException ignored) {
+                                // See the wrapper onError above.
+                            }
+                        }
+                        ParseTaskUtils.wait(tcs.getTask());
+                        return null;
+                    }
+                },
+                Task.BACKGROUND_EXECUTOR);
+    }
+
+    private Task<ParseQuery.State<T>> buildEachBatchState(
+            final State.Builder<T> builder, final String cursor, final int batchSize) {
+        return Task.call(
+                new Callable<ParseQuery.State<T>>() {
+                    @Override
+                    public ParseQuery.State<T> call() throws Exception {
+                        State.Builder<T> copy = new State.Builder<>(builder);
+                        copy.setLimit(batchSize).setSkip(0).orderByAscending(KEY_OBJECT_ID);
+                        if (cursor != null) {
+                            copy.addCondition(KEY_OBJECT_ID, "$gt", cursor);
+                        }
+                        return copy.build();
+                    }
+                });
+    }
+
+    private void warnIfLimitUnset() {
+        if (builder.getLimit() == UNSET_LIMIT) {
+            String className = builder.getClassName();
+            if (unsetLimitWarnedClasses.add(className)) {
+                PLog.d(
+                        "ParseQuery",
+                        "Query for class \""
+                                + className
+                                + "\" is executing without a limit; consider setLimit() or eachBatch().");
+            }
+        }
     }
 
     /**

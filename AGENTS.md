@@ -4,7 +4,7 @@
 
 ## 1. Entry & Spec Binding
 
-- Entry point: read this file first. Bound specs: `docs/architecture.md`, `docs/data_model.md`, `docs/conventions.md`, `opencode.json`, `.opencode/memory/index.md`.
+- Entry point: read this file first. Bound specs: `DECISIONS.md`, `docs/architecture.md`, `docs/data_model.md`, `docs/conventions.md`, `opencode.json`, `.opencode/memory/index.md`.
 - Absent-File Policy: if a bound file is missing, skip gracefully — never halt, never hallucinate its contents.
 - Cite-before-act: rejections, gate verdicts, and architectural claims cite file + section.
 
@@ -39,7 +39,7 @@
 
 ## 7. Skill Loading
 
-- Auto-load by stack: Android/Kotlin → `android-kotlin`. New task files → `task-generator`; closure review → `archive-tasks` + `task-lint`; complex bug/deadlock/silent failure → `debug-instrumentation`; memory read/write → `project-memory`.
+- Auto-load by stack: Android/Kotlin → `android-kotlin`. Task creation, lint, bundling, and archiving → `kanban-lifecycle`; governance and doc scaffolding → `governance`; verification evidence → `testing-verification`; complex bug/deadlock/silent failure → `debug-instrumentation`; memory read/write → `project-memory`.
 - An XML task's `<context_phase>` names win over this matrix. Never guess a seat or skill on low confidence — stop and ask.
 
 ## 8. Halt & Circuit Breakers
